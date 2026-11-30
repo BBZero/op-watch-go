@@ -4,14 +4,17 @@ set -e
 echo "[preinst] Parameter: $1, $2" >&2
 
 SERVICE_USER="opwatch"
-HOME_DIR="/var/lib/opwatch"
+# HOME_DIR="/var/lib/opwatch"        --home "${HOME_DIR}" \
+
+echo "[preinst] Before pre-install:" >&2
+getent passwd "${SERVICE_USER}" >&2 || echo "[preinst] User no exist." >&2
+getent group "${SERVICE_USER}" >&2 || echo "[preinst] Group no exist." >&2
 
 # Debian style: adduser --system --group creates user + same-name group in one go
 # (idempotent for upgrades)
 if ! getent passwd "${SERVICE_USER}" >/dev/null 2>&1; then
     adduser --system \
         --group \
-        --home "${HOME_DIR}" \
         --no-create-home \
         --shell /usr/sbin/nologin \
         --gecos "Op Watch service account" \

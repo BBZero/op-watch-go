@@ -36,12 +36,13 @@
 		"monitors": [
 			{
 				"name": "OpenCommandServer",
-				"pattern": "OpenCommandServer"
-			},
-			{
-				"name": "OpenIO",
-				"pattern": "OpenIO"
+				"pattern": "OpenCommandServer +--config"
 			}
+			//,
+			// {
+			// 	"name": "OpenIO",
+			// 	"pattern": "OpenIO +-c"
+			// }
 		]
 	},
 	"disk_monit":{

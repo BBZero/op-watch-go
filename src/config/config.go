@@ -3,11 +3,11 @@ package config
 // Config is the JSON configuration for opwatch.
 type Config struct {
 	BaseConfig
-	Log          LogConfig            `json:"log"`
-	ProcessMonit *ProcessMonitSection `json:"process_monit"`
-	DiskMonit    *DiskMonitSection    `json:"disk_monit"`
-	MemMonit     *MemMonitConfig      `json:"mem_monit"`
-	MysqlReplMonit *MysqlReplMonitConfig `json:"mysqlrepl_monit"`
+	Log             LogConfig              `json:"log"`
+	ProcessMonit    *ProcessMonitSection   `json:"process_monit"`
+	DiskMonit       *DiskMonitSection      `json:"disk_monit"`
+	MemMonit        *MemMonitConfig        `json:"mem_monit"`
+	MysqlReplMonit  *MysqlReplMonitConfig  `json:"mysqlrepl_monit"`
 	MysqlAliveMonit *MysqlAliveMonitConfig `json:"mysqlalive_monit"`
 }
 

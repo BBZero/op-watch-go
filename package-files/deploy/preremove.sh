@@ -10,7 +10,7 @@ case "$1" in
 		systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
 		;;
 	remove)
-        echo "[prerm] Stop and disable service." >&2
+        echo "[prerm] Stop and disable the service." >&2
 		systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
 		systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
 		;;

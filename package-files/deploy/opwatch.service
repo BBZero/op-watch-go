@@ -9,9 +9,9 @@ StartLimitBurst=5
 Type=simple
 User=opwatch
 LogsDirectory=opwatch
-ExecStart=/usr/bin/opwatch run -c /etc/opwatch/watch.conf
+ExecStart=/usr/bin/opwatch run -c /etc/opwatch/watch.json
 Restart=on-failure
-RestartSec=10
+RestartSec=8
 KillSignal=SIGTERM
 # UMask=0022
 

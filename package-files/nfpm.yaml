@@ -2,7 +2,7 @@ name: opwatch
 version: 0.0.0
 arch: amd64
 maintainer: bingo
-description: Op Watch - A simple monitoring tool which relay on OpenMailer
+description: Op Watch - A simple monit tool which relay on OpenMailer
 
 contents:
   - src: ./app/opwatch
