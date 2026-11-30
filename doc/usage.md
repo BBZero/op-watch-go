@@ -25,7 +25,7 @@ journalctl -u opwatch -f                         # 看即時日誌
 命令列參數：
 
 ```bash
-opwatch run -c /etc/opwatch/watch.conf   # 指定設定檔執行
+opwatch run -c /etc/opwatch/watch.json   # 指定設定檔執行
 opwatch version                          # 輸出版本
 ```
 
@@ -33,7 +33,7 @@ opwatch version                          # 輸出版本
 
 ## 配置檔
 
-- 路徑：`/etc/opwatch/watch.conf`（conffile，升級不覆蓋本地修改）
+- 路徑：`/etc/opwatch/watch.json`（conffile，升級不覆蓋本地修改）
 - 格式：JSON，支援 `//` 與 `#` 開頭的註釋行及空行（載入時會先剔除）
 - 修改後需 `systemctl restart opwatch` 生效
 - 數值超出範圍不會報錯，會自動夾到合法區間或回退預設值（下文各表已標明範圍）
@@ -350,7 +350,7 @@ usage_pct = used / total * 100
   "enable": true,
   "machine_updelay": 20,
   "enable_noti": true,
-  "mail_command": "/usr/local/bin/openmailer",
+  "mail_command": "open-mailer",
 
   // 日誌（path 為檔案完整路徑；留空則只輸出到 stdout）
   "log": {
