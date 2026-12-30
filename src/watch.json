@@ -8,6 +8,11 @@
 	//是否noti
     "enable_noti": true,
 	"mail_command": "open-mailer",
+	"heartbeat_mail": {
+		"enable": false,
+		"idle_days": 30,
+		"send_time": "09:00"
+	},
 	
     // 日誌文件路徑, 若不設置則不記錄日誌到file
 	"log": {
@@ -85,5 +90,22 @@
 		"ip": "127.0.0.1",
 		"port": 3306,
 		"connect_timeout": 10
+	},
+	// 自訂腳本監控（monitors 非空即啟動；cmd 不可帶路徑）
+	"script_monit": {
+		"script_path": "/etc/opwatch/scripts",
+		"monitors": [
+			// {
+			// 	"name": "example-service",
+			// 	"interval": 60,
+			// 	"check_cmd": "check_svc.sh --port 8080",
+			// 	"check_timeout": 10,
+			// 	"recheck_delay": 10,
+			// 	"recover_cmd": "recover_svc.sh example-service",
+			// 	"recover_timeout": 30,
+			// 	"recover_delay": 10,
+			// 	"recover_cnt": 3
+			// }
+		]
 	}
 }

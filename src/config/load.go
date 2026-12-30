@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 const (
 	DefaultProcessInterval  = 30
 	DefaultDiskInterval     = 120
 	DefaultMachineUpdelay   = 20
+	MaxMachineUpdelay       = 30 * 60
 	DefaultProcessCycle     = 1
 	DefaultDiskCycle        = 1
 	DefaultDiskCkTimeout    = 10
@@ -62,6 +65,26 @@ const (
 	DefaultMysqlAliveRecheckCnt      = 3
 	MaxInterval24h                   = 24 * 60 * 60
 	DefaultMysqlIP                   = "127.0.0.1"
+
+	DefaultScriptPath           = "/etc/opwatch/scripts"
+	DefaultScriptInterval       = 60
+	MinScriptInterval           = 5
+	MaxScriptInterval           = MaxInterval24h
+	DefaultScriptCheckTimeout   = 10
+	MinScriptCheckTimeout       = 1
+	MaxScriptCheckTimeout       = 300
+	MaxScriptRecheckDelay       = 600
+	DefaultScriptRecoverTimeout = 30
+	MinScriptRecoverTimeout     = 1
+	MaxScriptRecoverTimeout     = 600
+	DefaultScriptRecoverDelay   = 10
+	MaxScriptRecoverDelay       = 600
+	MaxScriptRecoverCnt         = 10
+
+	DefaultHeartbeatIdleDays = 30
+	MinHeartbeatIdleDays     = 1
+	MaxHeartbeatIdleDays     = 365
+	DefaultHeartbeatSendTime = "09:00"
 )
 
 func checkCfgFile(path string) error {
@@ -115,6 +138,95 @@ func clamp(val, min, max, defaultval int) int {
 	return val
 }
 
+// ParseScriptCmd splits a script command string into script name and arguments,
+// supporting whitespace, single/double quotes, and backslash escapes outside single quotes.
+// The script name (first token) must not contain path separators or be "." / "..".
+func ParseScriptCmd(raw string) ([]string, error) {
+	const (
+		quoteNone = iota
+		quoteSingle
+		quoteDouble
+	)
+	var tokens []string
+	var cur strings.Builder
+	inToken := false
+	quote := quoteNone
+
+	runes := []rune(raw)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch quote {
+		case quoteSingle:
+			if r == '\'' {
+				quote = quoteNone
+			} else {
+				cur.WriteRune(r)
+			}
+		case quoteDouble:
+			switch r {
+			case '"':
+				quote = quoteNone
+			case '\\':
+				if i+1 >= len(runes) {
+					return nil, fmt.Errorf("unclosed double quote in script command")
+				}
+				next := runes[i+1]
+				if next == '"' || next == '\\' {
+					cur.WriteRune(next)
+					i++
+				} else {
+					cur.WriteRune(r)
+				}
+			default:
+				cur.WriteRune(r)
+			}
+		default:
+			switch {
+			case unicode.IsSpace(r):
+				if inToken {
+					tokens = append(tokens, cur.String())
+					cur.Reset()
+					inToken = false
+				}
+			case r == '\'':
+				quote = quoteSingle
+				inToken = true
+			case r == '"':
+				quote = quoteDouble
+				inToken = true
+			case r == '\\':
+				if i+1 >= len(runes) {
+					return nil, fmt.Errorf("trailing backslash in script command")
+				}
+				i++
+				cur.WriteRune(runes[i])
+				inToken = true
+			default:
+				cur.WriteRune(r)
+				inToken = true
+			}
+		}
+	}
+
+	if quote == quoteSingle {
+		return nil, fmt.Errorf("unclosed single quote in script command")
+	}
+	if quote == quoteDouble {
+		return nil, fmt.Errorf("unclosed double quote in script command")
+	}
+	if inToken {
+		tokens = append(tokens, cur.String())
+	}
+
+	if len(tokens) > 0 {
+		scriptName := tokens[0]
+		if scriptName == "" || scriptName == "." || scriptName == ".." || strings.ContainsAny(scriptName, "/\\") {
+			return nil, fmt.Errorf("script command %q must not include a path", scriptName)
+		}
+	}
+	return tokens, nil
+}
+
 // Load reads and parses the JSON config file. Missing or invalid values fall
 // back to defaults; invalid disk monitor thresholds abort with an error.
 func Load(path string) (*Config, error) {
@@ -157,8 +269,8 @@ func Load(path string) (*Config, error) {
 
 	if cfg.MachineUpdelay < 0 {
 		cfg.MachineUpdelay = 0
-	} else if cfg.MachineUpdelay > 120 {
-		cfg.MachineUpdelay = 120
+	} else if cfg.MachineUpdelay > MaxMachineUpdelay {
+		cfg.MachineUpdelay = MaxMachineUpdelay
 	}
 
 	if cfg.Log.Level == "" {
@@ -273,7 +385,120 @@ func Load(path string) (*Config, error) {
 		cfg.DiskMonit.Monitors = disks
 	}
 
+	if cfg.ScriptMonit != nil {
+		secPath := strings.TrimSpace(cfg.ScriptMonit.ScriptPath)
+		if secPath == "" {
+			secPath = DefaultScriptPath
+		} else {
+			if !filepath.IsAbs(secPath) {
+				return nil, fmt.Errorf("script_monit.script_path must be an absolute path, got %q", secPath)
+			}
+			secPath = filepath.Clean(secPath)
+		}
+		cfg.ScriptMonit.ScriptPath = secPath
+
+		var scripts []ScriptMonitConfig
+		for i, sc := range cfg.ScriptMonit.Monitors {
+			sc.Name = strings.TrimSpace(sc.Name)
+			sc.CheckCmd = strings.TrimSpace(sc.CheckCmd)
+			if sc.Name == "" {
+				fmt.Printf("Invalid script monitor name (index %d) ignored\n", i)
+				continue
+			}
+			if sc.CheckCmd == "" {
+				fmt.Printf("Empty check_cmd for %s ignored\n", sc.Name)
+				continue
+			}
+
+			sc.ScriptPath = strings.TrimSpace(sc.ScriptPath)
+			if sc.ScriptPath == "" {
+				sc.ScriptPath = secPath
+			} else {
+				if !filepath.IsAbs(sc.ScriptPath) {
+					return nil, fmt.Errorf("script monitor %q script_path must be an absolute path, got %q", sc.Name, sc.ScriptPath)
+				}
+				sc.ScriptPath = filepath.Clean(sc.ScriptPath)
+			}
+
+			checkArgs, err := ParseScriptCmd(sc.CheckCmd)
+			if err != nil {
+				return nil, fmt.Errorf("invalid check_cmd for script monitor %q: %w", sc.Name, err)
+			}
+			if len(checkArgs) == 0 {
+				fmt.Printf("Empty check_cmd for %s ignored\n", sc.Name)
+				continue
+			}
+
+			sc.RecoverCmd = strings.TrimSpace(sc.RecoverCmd)
+			var recoverArgs []string
+			if sc.RecoverCmd != "" {
+				recoverArgs, err = ParseScriptCmd(sc.RecoverCmd)
+				if err != nil {
+					return nil, fmt.Errorf("invalid recover_cmd for script monitor %q: %w", sc.Name, err)
+				}
+			}
+
+			sc.Interval = clamp(sc.Interval, MinScriptInterval, MaxScriptInterval, DefaultScriptInterval)
+			sc.CheckTimeout = clamp(sc.CheckTimeout, MinScriptCheckTimeout, MaxScriptCheckTimeout, DefaultScriptCheckTimeout)
+			if sc.RecheckDelay <= 0 {
+				sc.RecheckDelay = 0
+			} else {
+				sc.RecheckDelay = clamp(sc.RecheckDelay, 1, MaxScriptRecheckDelay, 1)
+			}
+			sc.RecoverTimeout = clamp(sc.RecoverTimeout, MinScriptRecoverTimeout, MaxScriptRecoverTimeout, DefaultScriptRecoverTimeout)
+			sc.RecoverDelay = clamp(sc.RecoverDelay, 1, MaxScriptRecoverDelay, DefaultScriptRecoverDelay)
+			if sc.RecoverCnt <= 0 {
+				sc.RecoverCnt = 0
+			} else {
+				sc.RecoverCnt = clamp(sc.RecoverCnt, 1, MaxScriptRecoverCnt, 1)
+			}
+
+			sc.CheckArgs = checkArgs
+			sc.RecoverArgs = recoverArgs
+			scripts = append(scripts, sc)
+		}
+		cfg.ScriptMonit.Monitors = scripts
+	}
+
+	if cfg.HeartbeatMail != nil {
+		hb := cfg.HeartbeatMail
+		hb.IdleDays = clamp(hb.IdleDays, MinHeartbeatIdleDays, MaxHeartbeatIdleDays, DefaultHeartbeatIdleDays)
+		hour, minute, normalized, err := parseSendTime(hb.SendTime)
+		if err != nil {
+			return nil, fmt.Errorf("invalid heartbeat_mail.send_time: %w", err)
+		}
+		hb.SendHour = hour
+		hb.SendMinute = minute
+		hb.SendTime = normalized
+	}
+
 	return cfg, nil
+}
+
+func parseSendTime(raw string) (hour, minute int, normalized string, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		s = DefaultHeartbeatSendTime
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) != 2 || len(parts[0]) < 1 || len(parts[0]) > 2 || len(parts[1]) != 2 {
+		return 0, 0, "", fmt.Errorf("expected HH:MM (24-hour format), got %q", raw)
+	}
+	for _, p := range parts {
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return 0, 0, "", fmt.Errorf("expected HH:MM (24-hour format), got %q", raw)
+			}
+		}
+	}
+	for i := 0; i < len(parts[0]); i++ {
+		hour = hour*10 + int(parts[0][i]-'0')
+	}
+	minute = int(parts[1][0]-'0')*10 + int(parts[1][1]-'0')
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
+		return 0, 0, "", fmt.Errorf("time out of range [00:00, 23:59], got %q", raw)
+	}
+	return hour, minute, fmt.Sprintf("%02d:%02d", hour, minute), nil
 }
 
 func defaultConfig() *Config {

@@ -1,6 +1,6 @@
 # OpWatch 使用說明
 
-OpWatch 是一個輕量級主機監控工具，透過 OpenMailer 發送通知，支援四類監控：
+OpWatch 是一個輕量級主機監控工具，透過 OpenMailer 發送通知，支援以下監控：
 
 | 監控 | 配置區段 | 說明 |
 |---|---|---|
@@ -9,18 +9,21 @@ OpWatch 是一個輕量級主機監控工具，透過 OpenMailer 發送通知，
 | 記憶體 | `mem_monit` | 監控實體記憶體使用率，回報超限 / 恢復 / 檢測失敗 |
 | MySQL 存活 | `mysqlalive_monit` | 監控本機 `mysqld` 進程與監聽埠 |
 | MySQL 複製 | `mysqlrepl_monit` | 監控 MySQL replication 狀態，回報異常 / 恢復 |
+| 自訂腳本 | `script_monit` | 執行自訂腳本檢查與可選自動恢復，回報異常 / 自動恢復 / 恢復失敗 / 恢復正常 / ckfail |
+| 心跳郵件 | `heartbeat_mail` | 長時間未發送任何郵件時，在指定本地時間點發送保活心跳信 |
 
 ## 安裝與服務管理
 
 ```bash
 sudo apt install ./opwatch_<version>_amd64.deb   # 安裝（會自動建立 opwatch 系統帳號）
-sudo systemctl start opwatch                     # 啟動
+sudo systemctl enable --now opwatch              # 啟用開機自啟並立即啟動
+sudo systemctl start opwatch                     # 僅啟動（不啟用開機自啟）
 sudo systemctl status opwatch                    # 狀態
 sudo systemctl restart opwatch                   # 重啟（改完設定後）
 journalctl -u opwatch -f                         # 看即時日誌
 ```
 
-首次安裝後服務**不會自動啟動**，請先修改設定檔再手動 `start`。
+首次安裝後服務**不會自動啟動，也不會啟用開機自啟**，請先修改設定檔再手動執行 `enable --now` 或 `start`。
 
 命令列參數：
 
@@ -44,7 +47,7 @@ opwatch version                          # 輸出版本
 |---|---|---|
 | `enable` | `true` | 總開關，`false` 時載入設定後直接退出 |
 | `enable_noti` | `true` | 通知總開關，`false` 時所有監控只記日誌不發信 |
-| `machine_updelay` | `20` | 開機後延遲多少秒才開始監控（0–120，依 `/proc/uptime` 計算） |
+| `machine_updelay` | `20` | 開機後延遲多少秒才開始監控（0–1800，即 30 分鐘，依 `/proc/uptime` 計算） |
 | `mail_command` | — | OpenMailer 命令路徑，如 `/usr/local/bin/openmailer`；為空則跳過發信並記警告 |
 | `log.path` | 空 | **日誌檔案的完整路徑**（不是目錄），如 `/var/log/opwatch/opwatch.log`；留空只輸出到 stdout（走 journald） |
 | `log.level` | `INFO` | `DEBUG` / `INFO` / `WARN` / `ERROR` |
@@ -116,7 +119,7 @@ opwatch version                          # 輸出版本
 <mail_command> send \
   --type process \
   --name <監控項名稱> \
-  --flag oppmonit-p-<檢查序號> \
+  --flag opmonit-p-<檢查序號> \
   --event stopped|started|restarted \
   --caller op-watch \
   --sender "OpWatch(Go)" \
@@ -176,7 +179,7 @@ usage_pct = used / (used + avail) * 100
 ```bash
 <mail_command> send \
   --type disk_usage \
-  --flag oppmonit-d-<檢查序號> \
+  --flag opmonit-d-<檢查序號> \
   --state exceed|recover|ckfail \
   --path <設定中的 path> \
   --caller op-watch \
@@ -235,7 +238,7 @@ usage_pct = used / total * 100
   --level warn|error|info \
   --subject "記憶體使用超限" \
   --title "<標題>" \
-  --flag oppmonit-mem-<檢查序號> \
+  --flag opmonit-mem-<檢查序號> \
   --caller op-watch \
   --sender "OpWatch(Go)" \
   --message "<詳細訊息>" \
@@ -277,7 +280,7 @@ usage_pct = used / total * 100
 <mail_command> send \
   --type process \
   --name mysqld \
-  --flag oppmonit-mysqlalive-<檢查序號> \
+  --flag opmonit-mysqlalive-<檢查序號> \
   --event stopped|started|restarted \
   --caller op-watch \
   --sender "OpWatch(Go)" \
@@ -335,11 +338,108 @@ usage_pct = used / total * 100
   --level error|info \
   --subject "" \
   --title "MySQL replication unusual" \
-  --flag oppmonit-repl-<檢查序號> \
+  --flag opmonit-repl-<檢查序號> \
   --caller op-watch \
   --sender "OpWatch(Go)" \
   --message "<詳細訊息>" \
   --row "Status,<狀態>" --row "IO_Running,<值>" --row "SQL_Running,<值>" ...
+```
+
+## 腳本監控
+
+### 偵測與執行機制
+
+- 每個監控項獨立執行自己的 `interval` 週期（不設區段級 `enable` 或 `interval`），`monitors` 非空即啟動。
+- **腳本目錄（`script_path`）優先順序**：單項 `monitors[].script_path` > 區段 `script_monit.script_path` > 程式預設 `/etc/opwatch/scripts`。`script_path` 必須為**絕對路徑**，否則載入配置時直接報錯。
+- **命令格式限制（安全約束）**：`check_cmd` 與 `recover_cmd` 格式為 `<腳本檔名> [參數...]`（支援空白與單／雙引號），**腳本檔名本身不可包含路徑**（不可含 `/`、`\`，也不可為 `.` 或 `..`），違規會在載入配置時直接報錯阻止啟動；其後的參數允許帶路徑。
+- **自動分流執行（不使用 `sh -c`）**：
+  - 檔名以 `.sh` 結尾（不分大小寫）：先檢查檔案存在且可讀，再以 `bash <完整路徑> [參數...]` 執行（不需 `+x` 或 shebang 也可執行）。
+  - 其他檔名（如 `.py` 或二進位程式）：直接執行 `<完整路徑> [參數...]`（需具執行權限與 shebang）。
+  - 工作目錄設為對應的 `script_path`，並為每次執行建立獨立進程組，逾時或停機時會一併終止子進程。
+
+`script_monit` 區段設定：
+
+| 鍵 | 預設 | 說明 |
+|---|---|---|
+| `script_path` | `/etc/opwatch/scripts` | 區段預設腳本目錄（必須為絕對路徑） |
+| `monitors[].name` | — | 監控項名稱（必填，空值忽略） |
+| `monitors[].interval` | `60` | 檢查間隔秒數（5–86400） |
+| `monitors[].script_path` | 繼承區段設定 | 覆蓋單項腳本目錄（必須為絕對路徑） |
+| `monitors[].check_cmd` | — | 檢查命令（必填，檔名不可帶路徑） |
+| `monitors[].check_timeout` | `10` | 單次檢查逾時秒數（1–300） |
+| `monitors[].recheck_delay` | `0` | 失敗後二次確認等待秒數；`<=0` 關閉，否則 1–600 |
+| `monitors[].recover_cmd` | 空 | 自動恢復命令（空字串停用；檔名不可帶路徑） |
+| `monitors[].recover_timeout` | `30` | 單次恢復逾時秒數（1–600） |
+| `monitors[].recover_delay` | `10` | 恢復失敗重試等待秒數，或恢復回傳 0 後等待驗證的秒數（1–600） |
+| `monitors[].recover_cnt` | `0` | 最大恢復嘗試次數；`<=0` 停用，否則 1–10 |
+
+### 狀態機與通知規則
+
+採用**「先恢復再報」**策略：
+
+1. **`check_cmd` 回傳 `exit 0`（OK）**：若先前處於異常告警狀態，發送 **恢復正常通知（`level=info`）**；否則正常結束本輪。
+2. **`check_cmd` 逾時或執行錯誤（檔案不存在、非一般檔案、無權限、`ENOEXEC`）**：判為 **`ckfail`**，**絕不觸發 `recover_cmd`**。首次進入 `ckfail` 時發送一次 **檢測失敗通知（`level=error`）**，持續失敗不重複發；且不會清除先前已存在的業務異常狀態。
+3. **`check_cmd` 回傳非 0（FAIL）**：
+   - 若已處於業務異常告警狀態（`inFailure`），本輪略過（不 recheck、不 recover、不重複告警），等待恢復為 OK。
+   - 若 `recheck_delay > 0`，先等待後再跑一次 `check_cmd`：若回到 OK 視為瞬時抖動（不處理）；若 `ckfail` 走檢測失敗流程；仍 FAIL 才確認異常。
+   - 若未配置恢復（`recover_cmd` 為空或 `recover_cnt <= 0`）：直接標記異常並發送 **腳本監控異常告警（`level=error`）**。
+   - 若已配置恢復：最多嘗試 `recover_cnt` 次：
+     - 若恢復腳本無法執行（`execErr`）：立即中止重試並發送 **自動恢復失敗告警（`level=error`）**。
+     - 若恢復腳本失敗（非 0 或逾時）：若尚有次數，等待 `recover_delay` 秒後重試。
+     - 若恢復腳本回傳 `exit 0`：等待 `recover_delay` 秒讓服務就緒，再執行 `check_cmd` 驗收：
+       - 驗收 `OK` → 發送 **異常已自動恢復通知（`level=warn`）**。
+       - 驗收 `ckfail` → 走 `ckfail` 流程並停止恢復。
+       - 驗收 `FAIL` → 直接進入下一次恢復嘗試（不重複再等一次 `recover_delay`）。
+     - 若用盡 `recover_cnt` 次仍未通過驗收 → 標記異常並發送 **自動恢復失敗告警（`level=error`）**。
+
+### 通知的發送方式
+
+```bash
+<mail_command> send \
+  --type notify \
+  --level error|warn|info \
+  --subject "<標題>" \
+  --title "<標題>" \
+  --flag opmonit-script-<檢查序號> \
+  --caller op-watch \
+  --sender "OpWatch(Go)" \
+  --message "<詳細訊息與截斷後的 stdout/stderr>" \
+  --row "監控名稱,<name>" --row "狀態,<failed|auto_recovered|recover_failed|recovered|ckfail>" ...
+```
+
+## 心跳郵件
+
+當系統長期正常運作、沒有發出任何告警郵件時，可在指定時間點發送一封心跳信，確認 OpWatch 進程與郵件通道仍正常運作。
+
+### 運行機制
+
+- **總開關**：仍受頂層 `enable_noti` 控制；`enable_noti: false` 時不會啟動心跳。
+- **純記憶體靜默計時**：以程式啟動時間作為初始時間點，每次 `mail_command` **成功返回（exit code 0）** 才會更新「最後成功發信時間」（失敗或逾時不更新）；發送心跳成功後也會重新計算下一個週期。重啟 `opwatch` 後會重新起算。
+- **定點檢查與防漂移**：背景執行緒每次最多休眠 **5 分鐘**，確保能準時在本地 `send_time`（`HH:MM`）醒來並抵抗 NTP 校時跳變／夏令時切換；同一天內只檢查一次。
+- **容差與重試**：在 `send_time` 醒來時，若距上次成功發信達 `idle_days * 24h - 1m`（保留 1 分鐘容差）即複用 `mail_command` 發送；若發送失敗則留待隔天同一時間再重試。
+
+`heartbeat_mail` 區段設定：
+
+| 鍵 | 預設 | 說明 |
+|---|---|---|
+| `enable` | `false` | 明確設為 `true` 且 `enable_noti: true` 才啟動 |
+| `idle_days` | `30` | 連續幾天沒有成功發信才觸發心跳（1–365） |
+| `send_time` | `"09:00"` | 每天觸發檢查的本地時間點（24 小時制 `HH:MM`，格式錯誤會阻止啟動） |
+
+### 通知的發送方式
+
+```bash
+<mail_command> send \
+  --type notify \
+  --level info \
+  --subject "OpWatch 心跳通知" \
+  --title "OpWatch 心跳通知" \
+  --flag opmonit-heartbeat-<發送序號> \
+  --caller op-watch \
+  --sender "OpWatch(Go)" \
+  --message "OpWatch 運行正常,這是心跳郵件." \
+  --row "OpWatch 版本,<version>" --row "程式運行時長,<uptime>" --row "主機 Uptime,<host_uptime>" \
+  --row "已啟動監控數量,<n>" --row "已啟動監控名稱,<name1,name2,...>"
 ```
 
 ## 完整配置示例
@@ -412,8 +512,33 @@ usage_pct = used / total * 100
     "ip": "127.0.0.1",
     "port": 3306,
     "connect_timeout": 10
+  },
+
+  // 自訂腳本監控
+  "script_monit": {
+    "script_path": "/etc/opwatch/scripts",
+    "monitors": [
+      {
+        "name": "example-service",
+        "interval": 60,
+        "check_cmd": "check_svc.sh --port 8080",
+        "check_timeout": 10,
+        "recheck_delay": 10,
+        "recover_cmd": "recover_svc.sh example-service",
+        "recover_timeout": 30,
+        "recover_delay": 10,
+        "recover_cnt": 3
+      }
+    ]
+  },
+
+  // 心跳郵件
+  "heartbeat_mail": {
+    "enable": false,
+    "idle_days": 30,
+    "send_time": "09:00"
   }
 }
 ```
 
-各監控的 `enable` 語義不同：`process_monit` / `disk_monit` 沒有 `enable` 開關，只要區段存在且 `monitors` 非空就啟動；`mem_monit` / `mysqlalive_monit` / `mysqlrepl_monit` 必須明設 `"enable": true`。
+各監控的 `enable` 語義不同：`process_monit` / `disk_monit` / `script_monit` 沒有 `enable` 開關，只要區段存在且 `monitors` 非空就啟動；`mem_monit` / `mysqlalive_monit` / `mysqlrepl_monit` / `heartbeat_mail` 必須明設 `"enable": true`（且 `heartbeat_mail` 亦受頂層 `enable_noti` 控制）。

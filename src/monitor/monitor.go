@@ -14,7 +14,8 @@ import (
 const (
 	processMonitTagPrefix = "ProcessMonit-"
 	diskMonitTagPrefix    = "DiskMonit-"
-	flagPrefix            = "oppmonit-"
+	scriptMonitTagPrefix  = "ScriptMonit-"
+	flagPrefix            = "opmonit-"
 	mailTimeout           = 10 * time.Second
 
 	processEventStarted   = "started"

@@ -77,6 +77,7 @@ func defaultConfPath() string {
 }
 
 func runMonitor(configPath string) error {
+	appStartTime := time.Now()
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return err
@@ -135,6 +136,17 @@ func runMonitor(configPath string) error {
 			hasMonitor = true
 		}
 	}
+	if cfg.ScriptMonit != nil {
+		logger.Infof("ScriptMonit: script_path=%s monitnum=%d",
+			cfg.ScriptMonit.ScriptPath, len(cfg.ScriptMonit.Monitors))
+		if len(cfg.ScriptMonit.Monitors) > 0 {
+			hasMonitor = true
+		}
+	}
+	if cfg.HeartbeatMail != nil {
+		logger.Infof("HeartbeatMail: enable=%v idle_days=%d send_time=%s",
+			cfg.HeartbeatMail.Enable, cfg.HeartbeatMail.IdleDays, cfg.HeartbeatMail.SendTime)
+	}
 	logger.Info(separator)
 
 	if !cfg.Enable {
@@ -142,7 +154,7 @@ func runMonitor(configPath string) error {
 		return nil
 	}
 	if !hasMonitor {
-		logger.Warn("No process, disk usage, memory or mysql replication monitors configured. Exit")
+		logger.Warn("No process, disk usage, memory, mysql or script monitors configured. Exit")
 		return nil
 	}
 
@@ -207,6 +219,28 @@ func runMonitor(configPath string) error {
 	if cfg.MysqlReplMonit != nil && cfg.MysqlReplMonit.Enable {
 		monitors = append(monitors, monitor.NewMySQLReplMonitor(*cfg.MysqlReplMonit, mailSender, stopCh))
 		logger.Infof("Append mysql replication monitor: %s:%d", cfg.MysqlReplMonit.IP, cfg.MysqlReplMonit.Port)
+	}
+	if cfg.ScriptMonit != nil {
+		for _, sc := range cfg.ScriptMonit.Monitors {
+			m := monitor.NewScriptMonitor(sc, mailSender, stopCh)
+			monitors = append(monitors, m)
+			logger.Infof("Append script monitor: %s -> %s (script_path=%s, interval=%ds)",
+				sc.Name, sc.CheckCmd, sc.ScriptPath, sc.Interval)
+		}
+	}
+	if cfg.HeartbeatMail != nil && cfg.HeartbeatMail.Enable {
+		if !cfg.EnableNotify || mailSender == nil {
+			logger.Warn("HeartbeatMail is enabled, but enable_noti is false; skipped")
+		} else {
+			monitorNames := make([]string, 0, len(monitors))
+			for _, m := range monitors {
+				monitorNames = append(monitorNames, m.ThreadName())
+			}
+			hb := monitor.NewHeartbeatMonitor(*cfg.HeartbeatMail, mailSender, appStartTime, monitorNames, stopCh)
+			monitors = append(monitors, hb)
+			logger.Infof("Append heartbeat monitor: idle_days=%d, send_time=%s, monitnum=%d",
+				cfg.HeartbeatMail.IdleDays, cfg.HeartbeatMail.SendTime, len(monitorNames))
+		}
 	}
 
 	for _, m := range monitors {

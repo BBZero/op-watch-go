@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 	"unicode"
 
 	"github.com/BBZero/op-watch-go/logger"
@@ -21,13 +23,21 @@ const (
 type MailSender struct {
 	command    string
 	enableNoti bool
+	lastSentAt atomic.Int64 // UnixNano of the last successful send (or startup time)
 }
 
 func NewMailSender(command string, enableNoti bool) *MailSender {
-	return &MailSender{command: command, enableNoti: enableNoti}
+	m := &MailSender{command: command, enableNoti: enableNoti}
+	m.lastSentAt.Store(time.Now().UnixNano())
+	return m
 }
 
-func (m *MailSender) sendNoti(monitorTag string, args []string) {
+// LastSentAt returns the timestamp of the last successful mail send (or startup time).
+func (m *MailSender) LastSentAt() time.Time {
+	return time.Unix(0, m.lastSentAt.Load())
+}
+
+func (m *MailSender) sendNoti(monitorTag string, args []string) bool {
 	logger.Infof("[Mail] %s send: %s", monitorTag, strings.Join(args, " "))
 	ctx, cancel := context.WithTimeout(context.Background(), mailTimeout)
 	defer cancel()
@@ -42,18 +52,18 @@ func (m *MailSender) sendNoti(monitorTag string, args []string) {
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			logger.Errorf("[Mail] %s command timeout after %ds", monitorTag, int(mailTimeout.Seconds()))
-			return
+			return false
 		}
 		if errors.Is(err, exec.ErrNotFound) {
 			logger.Errorf("[Mail] %s command not found: %s", monitorTag, m.command)
-			return
+			return false
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			exitCode = exitErr.ExitCode()
 		} else {
 			logger.Errorf("[Mail] %s failed to execute command: %v", monitorTag, err)
-			return
+			return false
 		}
 	}
 	logger.Infof("[Mail] %s command return code=%d", monitorTag, exitCode)
@@ -63,6 +73,11 @@ func (m *MailSender) sendNoti(monitorTag string, args []string) {
 	if e := strings.TrimRightFunc(stderr.String(), unicode.IsSpace); e != "" {
 		logger.Errorf("[Mail] %s command stderr: %s", monitorTag, e)
 	}
+	if exitCode == 0 {
+		m.lastSentAt.Store(time.Now().UnixNano())
+		return true
+	}
+	return false
 }
 
 func (m *MailSender) sendProcessNoti(monitorName, event, message, flag string, pid *int) {
@@ -133,14 +148,14 @@ func (m *MailSender) sendDiskNoti(monitorName, state, message, path, flag string
 	}
 	m.sendNoti(monitorTag, args)
 }
-func (m *MailSender) sendNormalNoti(level, subject, title, message, flag, monitorTag string, rows [][2]string) {
+func (m *MailSender) sendNormalNoti(level, subject, title, message, flag, monitorTag string, rows [][2]string) bool {
 	if !m.enableNoti {
 		logger.Warnf("[Mail] %s sendNormalNoti, but enable_noti false", monitorTag)
-		return
+		return false
 	}
 	if m.command == "" {
 		logger.Warnf("[Mail] %s command is empty, notification skipped", monitorTag)
-		return
+		return false
 	}
 	args := []string{
 		m.command, "send",
@@ -156,7 +171,7 @@ func (m *MailSender) sendNormalNoti(level, subject, title, message, flag, monito
 	for _, r := range rows {
 		args = append(args, "--row", r[0]+","+r[1])
 	}
-	m.sendNoti(monitorTag, args)
+	return m.sendNoti(monitorTag, args)
 }
 
 // formatPercent formats like python f"{pct:.2f}".rstrip("0").rstrip("."):
